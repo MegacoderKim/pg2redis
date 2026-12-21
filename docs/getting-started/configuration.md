@@ -58,6 +58,9 @@ pg_redis.tls_port = 0
 | `pg_redis.eviction_max_batches` | `integer` | `4` | SIGHUP | Maximum expiry passes per burst (1–16). Use 1 for fixed intervals. |
 | `pg_redis.cache_ttl_ms` | `integer` | `500` | SIGHUP | Max milliseconds an L1 entry stays cached before revalidating against PostgreSQL. |
 | `pg_redis.eviction_interval_ms` | `integer` | `5000` | SIGHUP | Interval in milliseconds between automated `ctid`-batched TTL eviction passes (strings + non-string `pg_redis_key_expiry`). |
+| `pg_redis.disposable_db` | `integer` | `0` | Postmaster | Reserved nonzero logical DB. Zero or out of range disables trimming. |
+| `pg_redis.disposable_prefix` | `text` | *(unset)* | Postmaster | Required nonblank, case-sensitive literal prefix. |
+| `pg_redis.disposable_max_keys` | `integer` | `0` | Postmaster | Soft key quota for disposable strings. Zero disables trimming. |
 | `pg_redis.requirepass` | `text` | *(unset)* | SIGHUP (`SUPERUSER_ONLY`) | Optional password enforced via `AUTH` / `HELLO ... AUTH` using constant-time comparison. Unset/empty disables auth. |
 | `pg_redis.lua_time_limit_ms` | `integer` | `5000` | SIGHUP | Maximum execution time in milliseconds for a single Lua `EVAL`/`EVALSHA` call (`0` disables). |
 | `pg_redis.max_clients` | `integer` | `1000` | SIGHUP | Maximum concurrent RESP TCP connections accepted by the worker (`1`–`100000`). |
@@ -70,6 +73,20 @@ Reload `SIGHUP` parameters live without restarting PostgreSQL:
 ALTER SYSTEM SET pg_redis.cache_ttl_ms = 2000;
 SELECT pg_reload_conf();
 ```
+
+## Optional eviction of disposable strings
+
+Leave these options unset for Medusa queues, locks, sessions and other data that must survive until its TTL. For a dedicated, rebuildable cache only, reserve a separate logical database and prefix. The following example permits **permanent early deletion** of live TTL strings in DB 2 under `cache:`.
+
+```ini
+pg_redis.disposable_db = 2
+pg_redis.disposable_prefix = 'cache:'
+pg_redis.disposable_max_keys = 5000
+```
+
+The worker takes up to 1,000 excess keys per normal interval, starting with the shortest remaining TTL. Catch-up passes only remove expired data. Persistent strings, collections and keys outside the configured scope stay intact. Avoid moving or swapping protected data into this scope. The matching query may scan many rows, so test it with your data before enabling it.
+
+`INFO` reports `disposable_policy`, the active DB and key quota, and `disposable_evicted_keys`. The global Redis `maxmemory-policy` stays `noeviction`. This quota is based on key count and runs independently of memory pressure. To disable it, set the quota to zero and restart PostgreSQL. Deleted entries must be rebuilt.
 
 ## Security, Sandboxing & Resource Limits
 

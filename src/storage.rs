@@ -314,6 +314,49 @@ pub fn set_tables_unlogged(client: &mut SpiClient, unlogged: bool) -> SpiResult<
     Ok(())
 }
 
+/// Keep pressure on disposable strings separate from normal Redis expiration.
+/// A capped count limits the returned sample. Large namespaces still need an appropriate index.
+pub fn trim_disposable(
+    client: &mut SpiClient,
+    scope: &crate::maintenance::Disposable,
+) -> SpiResult<Vec<String>> {
+    let removed = client.update(
+        r#"WITH excess AS (
+             SELECT count(*) - $3 AS n FROM (
+                 SELECT 1 FROM pg_redis_strings
+                 WHERE db = $1 AND starts_with(key, $2) AND expires_at > now()
+                 LIMIT ($3 + 1000)
+             ) sample
+           ), victims AS (
+             SELECT ctid FROM pg_redis_strings
+             WHERE db = $1 AND starts_with(key, $2) AND expires_at > now()
+             ORDER BY expires_at, key
+             LIMIT (SELECT GREATEST(n, 0) FROM excess)
+             FOR UPDATE SKIP LOCKED
+           )
+           DELETE FROM pg_redis_strings s USING victims v
+           WHERE s.ctid = v.ctid AND s.db = $1 AND starts_with(s.key, $2)
+             AND s.expires_at > now()
+           RETURNING s.key"#,
+        None,
+        Some(vec![
+            (PgBuiltInOids::INT2OID.oid(), scope.db.into_datum()),
+            (
+                PgBuiltInOids::TEXTOID.oid(),
+                scope.prefix.clone().into_datum(),
+            ),
+            (PgBuiltInOids::INT8OID.oid(), scope.max_keys.into_datum()),
+        ]),
+    )?;
+    let mut keys = Vec::with_capacity(removed.len());
+    for row in removed {
+        if let Some(key) = row.get::<String>(1)? {
+            keys.push(key);
+        }
+    }
+    Ok(keys)
+}
+
 pub fn evict_expired_batch(
     client: &mut SpiClient,
     plans: Option<&PreparedPlans>,

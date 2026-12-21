@@ -369,6 +369,13 @@ pub fn cmd_info(cache: Option<&L1Cache>, clients: Option<&ClientRegistry>) -> Re
 
     let memory = cache.map(|c| c.memory_info()).unwrap_or_default();
     let maintenance = crate::maintenance::info();
+    let policy = match config::disposable() {
+        Some(scope) => format!(
+            "disposable_policy:volatile-ttl\r\ndisposable_db:{}\r\ndisposable_max_keys:{}\r\n",
+            scope.db, scope.max_keys
+        ),
+        None => "disposable_policy:noeviction\r\n".to_owned(),
+    };
 
     let info = format!(
         "# Server\r\n\
@@ -387,6 +394,7 @@ pub fn cmd_info(cache: Option<&L1Cache>, clients: Option<&ClientRegistry>) -> Re
          # Memory\r\n\
          maxmemory_policy:noeviction\r\n\
          {memory}\
+         {policy}\
          {maintenance}\
          \r\n\
          # Stats\r\n\

@@ -17,6 +17,10 @@ pub static CACHE_CAPACITY: GucSetting<i32> = GucSetting::<i32>::new(10_000);
 
 pub static CACHE_MAX_BYTES: GucSetting<i32> = GucSetting::<i32>::new(67_108_864);
 pub static EVICTION_MAX_BATCHES: GucSetting<i32> = GucSetting::<i32>::new(4);
+static DISPOSABLE_DB: GucSetting<i32> = GucSetting::<i32>::new(0);
+static DISPOSABLE_MAX_KEYS: GucSetting<i32> = GucSetting::<i32>::new(0);
+static DISPOSABLE_PREFIX: GucSetting<Option<&'static CStr>> =
+    GucSetting::<Option<&'static CStr>>::new(None);
 pub static CACHE_TTL_MS: GucSetting<i32> = GucSetting::<i32>::new(500);
 
 pub static EVICTION_INTERVAL_MS: GucSetting<i32> = GucSetting::<i32>::new(5_000);
@@ -136,6 +140,36 @@ pub fn register_gucs(in_shared_preload: bool) {
         1,
         16,
         GucContext::Sighup,
+        GucFlags::default(),
+    );
+
+    // These three settings take effect together on restart. Never opt in DB 0.
+    GucRegistry::define_int_guc(
+        "pg_redis.disposable_db",
+        "Reserved logical DB for disposable expiring strings. Zero disables trimming.",
+        "Keep all queues and locks outside this namespace.",
+        &DISPOSABLE_DB,
+        0,
+        1023,
+        startup_ctx(),
+        GucFlags::default(),
+    );
+    GucRegistry::define_string_guc(
+        "pg_redis.disposable_prefix",
+        "Literal prefix of disposable keys. An empty prefix disables trimming.",
+        "The prefix is case sensitive. Wildcards are literal.",
+        &DISPOSABLE_PREFIX,
+        startup_ctx(),
+        GucFlags::default(),
+    );
+    GucRegistry::define_int_guc(
+        "pg_redis.disposable_max_keys",
+        "Soft quota for live matching TTL strings. Zero disables trimming.",
+        "Discard strings with the shortest remaining lifetime first.",
+        &DISPOSABLE_MAX_KEYS,
+        0,
+        10_000_000,
+        startup_ctx(),
         GucFlags::default(),
     );
 
@@ -307,6 +341,15 @@ pub fn cache_max_bytes() -> u64 {
 
 pub fn eviction_max_batches() -> u32 {
     EVICTION_MAX_BATCHES.get().clamp(1, 16) as u32
+}
+
+pub fn disposable() -> Option<crate::maintenance::Disposable> {
+    crate::maintenance::Disposable::new(
+        DISPOSABLE_DB.get(),
+        databases(),
+        DISPOSABLE_PREFIX.get()?.to_str().ok()?,
+        DISPOSABLE_MAX_KEYS.get(),
+    )
 }
 
 pub fn cache_capacity() -> u64 {

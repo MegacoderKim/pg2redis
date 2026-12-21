@@ -46,6 +46,8 @@ async function main() {
     ["databases", "16", "maxmemory-policy", "noeviction"]);
   const info = await db0.info();
   assert.match(info, /databases:16/);
+  assert.match(info, /disposable_policy:noeviction/);
+  assert.match(info, /maxmemory_policy:noeviction/);
 
   // Out-of-range SELECT rejected cleanly
   await assert.rejects(() => db0.select(16), /out of range/i);

@@ -37,7 +37,7 @@ flowchart TB
     BATCH -->|Pub/Sub &amp; Blocking| PS
     BATCH -->|EVAL / EVALSHA| LUA --> SPI
     BATCH -->|Single Tx per Batch| SPI
-    EVICT -->|Every eviction_interval_ms| SPI
+    EVICT -->|Regular sweep and bounded catch-up| SPI
     SPI --> T1 & T2 & T3
 ```
 

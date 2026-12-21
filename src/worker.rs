@@ -338,12 +338,24 @@ pub extern "C" fn pg_redis_bgworker_main(_arg: pg_sys::Datum) {
 
                 // One transaction per tick. Never spin on locked rows or a slow sweep.
                 let started = Instant::now();
+                let scope = if schedule.is_regular_pass() {
+                    config::disposable()
+                } else {
+                    None
+                };
                 let plans_guard = AssertUnwindSafe(plans_evict.as_ref().as_ref());
                 let result = storage::run_worker_transaction(move || {
                     Spi::connect(|mut client| -> pgrx::spi::SpiResult<_> {
                         let batch = storage::evict_expired_batch(&mut client, *plans_guard)?;
                         let lag = storage::expiry_lag(&client)?;
-                        Ok((batch, lag))
+                        let trimmed = match scope.as_ref() {
+                            Some(policy) => {
+                                let keys = storage::trim_disposable(&mut client, policy)?;
+                                Some((policy.db, keys))
+                            }
+                            None => None,
+                        };
+                        Ok(((batch, lag), trimmed))
                     })
                     .map_err(|e| e.to_string())
                 });
@@ -351,7 +363,15 @@ pub extern "C" fn pg_redis_bgworker_main(_arg: pg_sys::Datum) {
                 if let Err(e) = &result {
                     pgrx::warning!("pg_redis_core: automatic expiry failed: {}", e);
                 }
-                let sample = result.ok();
+                let sample = result.ok().map(|(sample, trimmed)| {
+                    if let Some((db, keys)) = trimmed {
+                        crate::maintenance::record_trimmed(keys.len());
+                        for key in keys {
+                            cache_house.invalidate(db, &key);
+                        }
+                    }
+                    sample
+                });
                 schedule.finish(sample.map(|(_, lag)| lag).unwrap_or_default(), limit);
                 crate::maintenance::record(sample, started.elapsed());
             }
