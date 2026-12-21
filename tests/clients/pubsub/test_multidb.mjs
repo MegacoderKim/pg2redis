@@ -36,6 +36,14 @@ async function main() {
   // 1. CONFIG GET databases & INFO databases
   const cfg = await db0.config("GET", "databases");
   assert.equal(cfg[1], "16");
+  for (const [name, value] of [["maxmemory", "64mb"], ["maxmemory-policy", "allkeys-lru"]]) {
+    await assert.rejects(() => db0.call("CONFIG", "SET", name, value), /only CONFIG GET/i);
+  }
+  await assert.rejects(() => db0.call("CONFIG", "RESETSTAT"), /only CONFIG GET/i);
+  await assert.rejects(() => db0.call("CONFIG", "GET"), /wrong number/i);
+  assert.deepEqual(await db0.call("CONFIG", "GET", "maxmemory"), []);
+  assert.deepEqual(await db0.call("CONFIG", "gEt", "databases", "maxmemory-*", "databases"),
+    ["databases", "16", "maxmemory-policy", "noeviction"]);
   const info = await db0.info();
   assert.match(info, /databases:16/);
 

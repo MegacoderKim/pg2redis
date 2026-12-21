@@ -400,28 +400,34 @@ pub fn cmd_info(cache: Option<&L1Cache>, clients: Option<&ClientRegistry>) -> Re
 }
 
 pub fn cmd_config(args: &[Bytes]) -> RespValue {
-    if args.len() >= 3 && as_str(&args[1]).eq_ignore_ascii_case("GET") {
-        let pat = as_str(&args[2]).to_lowercase();
-        let all = [
-            ("databases", config::databases().to_string()),
-            ("save", "".to_string()),
-            ("appendonly", "yes".to_string()),
-            ("maxmemory-policy", "noeviction".to_string()),
-            ("maxclients", config::max_clients().to_string()),
-            ("lua-time-limit", config::lua_time_limit_ms().to_string()),
-            ("port", config::port().to_string()),
-            ("tls-port", config::tls_port().to_string()),
-            ("tls-auth-clients", config::tls_auth_clients()),
-        ];
-        let mut pairs = Vec::new();
-        for (k, v) in all {
-            if crate::commands::keys::glob_match(&pat, k) {
-                pairs.push((RespValue::bulk(k), RespValue::bulk(v)));
-            }
-        }
-        return RespValue::Map(pairs);
+    if args.len() < 2 {
+        return RespValue::wrong_arity("config");
     }
-    RespValue::ok()
+    if !args[1].eq_ignore_ascii_case(b"GET") {
+        return RespValue::err("ERR only CONFIG GET is supported; configure pg_redis via PostgreSQL");
+    }
+    if args.len() < 3 {
+        return RespValue::wrong_arity("config|get");
+    }
+    let patterns: Vec<_> = args[2..].iter().map(|p| as_str(p).to_lowercase()).collect();
+    let all = [
+        ("databases", config::databases().to_string()),
+        ("save", "".to_string()),
+        ("appendonly", "yes".to_string()),
+        ("maxmemory-policy", "noeviction".to_string()),
+        ("maxclients", config::max_clients().to_string()),
+        ("lua-time-limit", config::lua_time_limit_ms().to_string()),
+        ("port", config::port().to_string()),
+        ("tls-port", config::tls_port().to_string()),
+        ("tls-auth-clients", config::tls_auth_clients()),
+    ];
+    let mut pairs = Vec::new();
+    for (k, v) in all {
+        if patterns.iter().any(|p| crate::commands::keys::glob_match(p, k)) {
+            pairs.push((RespValue::bulk(k), RespValue::bulk(v)));
+        }
+    }
+    RespValue::Map(pairs)
 }
 
 pub fn cmd_time() -> RespValue {
