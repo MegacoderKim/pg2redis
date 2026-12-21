@@ -451,7 +451,8 @@ fn try_execute_in_memory_multi(
         "GET" if args.len() == 2 => {
             let c = cache?;
             let key = String::from_utf8_lossy(&args[1]);
-            c.get(conn.selected_db as i16, &key)
+            // A miss continues through cmd_get, which counts it once.
+            c.probe(conn.selected_db as i16, &key)
                 .map(|v| vec![RespValue::BulkString(v)])
         }
         _ => None,

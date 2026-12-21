@@ -90,6 +90,8 @@ Runs raw TCP RESP tests, Python (`FastAPI` + `redis-py` + `psycopg`), Go (`go-re
 | `pg_redis.unlogged` | `off` | Create auto-provisioned catalog tables as `UNLOGGED` |
 | `pg_redis.cache_enabled` | `on` | Toggle in-process `moka` L1 hot-key cache |
 | `pg_redis.cache_capacity` | `10000` | Maximum L1 cache entries |
+| `pg_redis.cache_max_bytes` | `67108864` | Weighted L1 budget in bytes. Zero disables L1. Requires restart. |
+| `pg_redis.eviction_max_batches` | `4` | Maximum passes per expiry burst. Use 1 for the original cadence. |
 | `pg_redis.cache_ttl_ms` | `500` | Max L1 cache entry revalidation window (ms) |
 | `pg_redis.eviction_interval_ms` | `5000` | Interval between `ctid`-batched TTL eviction runs (ms) |
 | `pg_redis.requirepass` | *(unset)* | Optional password enforced on `AUTH` / `HELLO ... AUTH` (`SUPERUSER_ONLY`) |

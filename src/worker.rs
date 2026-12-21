@@ -279,12 +279,16 @@ pub extern "C" fn pg_redis_bgworker_main(_arg: pg_sys::Datum) {
         let plans_evict = Rc::clone(&plans);
         let tls_acceptor_house = Rc::clone(&tls_acceptor);
         let shutdown_tx_house = shutdown_tx.clone();
+        let cache_house = Rc::clone(&cache);
         tokio::task::spawn_local(async move {
             let mut signal_tick = tokio::time::interval(Duration::from_millis(50));
             let mut last_eviction = Instant::now();
+            let mut schedule = crate::maintenance::Schedule::default();
+            signal_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
             loop {
                 signal_tick.tick().await;
+                cache_house.maintain();
 
                 if should_shutdown() {
                     pgrx::log!("pg_redis_core: SIGTERM received, shutting down RESP listener");
@@ -296,6 +300,8 @@ pub extern "C" fn pg_redis_bgworker_main(_arg: pg_sys::Datum) {
                     unsafe {
                         pg_sys::ProcessConfigFile(pg_sys::GucContext_PGC_SIGHUP);
                     }
+                    // Don't resurrect stale entries when re-enabling the cache.
+                    cache_house.clear();
                     pgrx::log!("pg_redis_core: reloaded GUC configuration on SIGHUP");
                     if tls_port > 0 {
                         match tls::build_tls_acceptor_from_config() {
@@ -317,21 +323,28 @@ pub extern "C" fn pg_redis_bgworker_main(_arg: pg_sys::Datum) {
                 }
 
                 let evict_interval = Duration::from_millis(config::eviction_interval_ms());
-                if last_eviction.elapsed() >= evict_interval {
-                    last_eviction = Instant::now();
-                    let plans_guard = AssertUnwindSafe(plans_evict.as_ref().as_ref());
-                    let evicted = BackgroundWorker::transaction(move || {
-                        Spi::connect(|mut client| {
-                            storage::evict_expired_batch(&mut client, *plans_guard).unwrap_or(0)
-                        })
-                    });
-                    if evicted > 0 {
-                        pgrx::debug1!(
-                            "pg_redis_core: evicted {} expired keys",
-                            evicted
-                        );
-                    }
+                let limit = config::eviction_max_batches();
+                if last_eviction.elapsed() < schedule.delay(evict_interval, limit) {
+                    continue;
                 }
+
+                // One transaction per tick. Never spin on locked rows or a slow sweep.
+                let started = Instant::now();
+                let plans_guard = AssertUnwindSafe(plans_evict.as_ref().as_ref());
+                let result = BackgroundWorker::transaction(move || {
+                    Spi::connect(|mut client| -> pgrx::spi::SpiResult<_> {
+                        let batch = storage::evict_expired_batch(&mut client, *plans_guard)?;
+                        let lag = storage::expiry_lag(&client)?;
+                        Ok((batch, lag))
+                    })
+                });
+                last_eviction = Instant::now();
+                if let Err(e) = &result {
+                    pgrx::warning!("pg_redis_core: automatic expiry failed: {}", e);
+                }
+                let sample = result.ok();
+                schedule.finish(sample.map(|(_, lag)| lag).unwrap_or_default(), limit);
+                crate::maintenance::record(sample, started.elapsed());
             }
         });
 

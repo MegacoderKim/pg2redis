@@ -8,7 +8,7 @@
 Hot string keys are cached directly inside the background worker process using `moka::sync::Cache`:
 
 - **Sub-Millisecond Hot Reads:** L1 hits return straight from worker memory without opening a PostgreSQL transaction or invoking SPI.
-- **Exact TTL Tracking:** Each entry records both the key's underlying Redis expiration deadline and a bounded `pg_redis.cache_ttl_ms` revalidation window.
+- **Exact TTL Tracking:** Each entry expires at the earlier of its key deadline and the `pg_redis.cache_ttl_ms` revalidation deadline.
 - **Write-Through Consistency:** All RESP writes (`SET`, `INCR`, `DECR`, `APPEND`, `EXPIRE`, `PERSIST`, `DEL`, `FLUSHDB`) persist to PostgreSQL first and immediately update or invalidate the L1 entry.
 
 ### 2. SPI Prepared Statement Caching (`SPI_keepplan`)
@@ -18,7 +18,7 @@ On startup, the background worker pre-prepares high-frequency statements (`GET`,
 When a client pipelines bursts of commands over a single socket, the Tokio connection handler drains all complete frames currently buffered in `BytesMut` and executes the entire DB-touching batch inside **one** `BackgroundWorker::transaction` block, amortizing transaction commit overhead across the batch.
 
 ### 4. Heap-Only Tuple (HOT) Updates
-All seven catalog tables (`pg_redis_strings`, `pg_redis_hashes`, `pg_redis_lists`, `pg_redis_zsets`, `pg_redis_sets`, `pg_redis_streams`, and `pg_redis_key_expiry`) are configured with `fillfactor = 80`. In-place updates to counters, sessions, hash fields, and TTL metadata fit on the same 8KB heap page without modifying B-tree indexes, dramatically reducing vacuum pressure and write amplification.
+A fillfactor of 80 leaves room for HOT updates when the new row fits on the same page and indexed values stay unchanged. Refreshing an indexed expiration timestamp still requires index work. Vacuum can make dead space reusable after cleanup commits. It cannot remove overdue rows that the worker has yet to delete.
 
 ### 5. Optional WAL Bypass (`UNLOGGED` Tables)
 For pure caching workloads where crash-recovery durability is unnecessary, flip all seven tables to `UNLOGGED` to bypass PostgreSQL Write-Ahead Logging (WAL):
@@ -30,15 +30,23 @@ SELECT pg_redis_set_unlogged(true);
 Or configure `pg_redis.unlogged = on` in `postgresql.conf`.
 
 ### 6. Automated `ctid`-Batched Universal TTL Eviction
-Every `pg_redis.eviction_interval_ms` (default `5000ms`), the background worker executes a bounded, non-blocking cleanup pass (`LIMIT 1000`) across both string keys (`idx_redis_strings_expiry`) and non-string keys (`idx_redis_key_expiry_at`):
+One transaction selects up to 1,000 overdue strings and 1,000 collection keys, oldest first across databases. A collection can have many members. The worker skips locked expiry rows and samples the age of the oldest remaining overdue key in each table. A positive age triggers another pass after 100 ms, up to `pg_redis.eviction_max_batches` transactions per burst. The normal interval resumes after a burst, an empty backlog or an error. The SQL helper always runs one pass.
+
+The L1 budget is separate. The worker charges each item for at least one slot (byte budget divided by entry count, rounded down), or the size of its key, value and inline Rust representation if larger. Moka enforces this asynchronously. The weighted size can temporarily exceed the effective budget and excludes allocator overhead, shared buffers and client memory. Oversized values remain readable from PostgreSQL. Reloading configuration clears L1.
+
+Inspect `l1_cache_weighted_bytes`, `l1_cache_budget_bytes`, `l1_cache_oversized_skips`, `ttl_sweeps`, `ttl_sweep_errors`, `ttl_last_sweep_us`, `ttl_expired_strings`, `ttl_expired_collections`, `ttl_string_backlog_ms` and `ttl_collection_backlog_ms` with RESP `INFO`. Ages refer to the last successful sample. Check the sweep counter before interpreting zero. Manual SQL cleanup does not update worker counters.
+
+Run `bash tests/bench_expiry.sh 16 120 > churn.csv` on an idle machine with Docker. Each isolated case inserts 512-byte values with one-second lifetimes at a target 100, 250 or 500 writes/s. Compare bursts of one and four. Use pgbench output for actual throughput, the CSV for elapsed backlog, estimated dead tuples, heap and index bytes, and concurrent GET latency. Compare repeated samples after vacuum before diagnosing bloat. These SQL writes bypass L1.
+
+A simplified manual pass follows.
 
 ```sql
 -- 1. Evict expired string keys
 DELETE FROM pg_redis_strings
 WHERE ctid IN (
     SELECT ctid FROM pg_redis_strings
-    WHERE expires_at IS NOT NULL AND expires_at < NOW()
-    LIMIT 1000
+    WHERE expires_at IS NOT NULL AND expires_at <= NOW()
+    ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED
 );
 
 -- 2. Evict expired non-string keys (hashes, lists, zsets, sets, streams)

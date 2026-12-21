@@ -17,6 +17,8 @@ pg_redis.databases = 16
 pg_redis.unlogged = off
 pg_redis.cache_enabled = on
 pg_redis.cache_capacity = 10000
+pg_redis.cache_max_bytes = 67108864
+pg_redis.eviction_max_batches = 4
 pg_redis.cache_ttl_ms = 500
 pg_redis.eviction_interval_ms = 5000
 pg_redis.requirepass = ''
@@ -52,6 +54,8 @@ pg_redis.tls_port = 0
 | `pg_redis.unlogged` | `boolean` | `off` | SIGHUP | When `on`, auto-provisioned catalog tables are created as `UNLOGGED` to bypass WAL. |
 | `pg_redis.cache_enabled` | `boolean` | `on` | SIGHUP | Enables the in-process `moka` L1 hot-key cache for `GET` reads. |
 | `pg_redis.cache_capacity` | `integer` | `10000` | Postmaster | Maximum number of entries retained in the L1 hot-key cache (`0`–`10000000`). |
+| `pg_redis.cache_max_bytes` | `integer` | `67108864` | Postmaster | Weighted L1 budget in bytes. Zero disables L1. |
+| `pg_redis.eviction_max_batches` | `integer` | `4` | SIGHUP | Maximum expiry passes per burst (1–16). Use 1 for fixed intervals. |
 | `pg_redis.cache_ttl_ms` | `integer` | `500` | SIGHUP | Max milliseconds an L1 entry stays cached before revalidating against PostgreSQL. |
 | `pg_redis.eviction_interval_ms` | `integer` | `5000` | SIGHUP | Interval in milliseconds between automated `ctid`-batched TTL eviction passes (strings + non-string `pg_redis_key_expiry`). |
 | `pg_redis.requirepass` | `text` | *(unset)* | SIGHUP (`SUPERUSER_ONLY`) | Optional password enforced via `AUTH` / `HELLO ... AUTH` using constant-time comparison. Unset/empty disables auth. |

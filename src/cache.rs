@@ -1,15 +1,43 @@
+mod budget;
+
+use budget::Budget;
 use bytes::Bytes;
+use moka::policy::Expiry;
 use moka::sync::Cache;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::config;
 
+type CacheKey = (i16, String);
+
 #[derive(Clone, Debug)]
 struct CachedString {
     value: Bytes,
-    key_expires_at: Option<Instant>,
-    cache_expires_at: Instant,
+    expires_at: Instant,
+}
+
+struct Deadline;
+
+impl Expiry<CacheKey, CachedString> for Deadline {
+    fn expire_after_create(
+        &self,
+        _: &CacheKey,
+        value: &CachedString,
+        now: Instant,
+    ) -> Option<Duration> {
+        Some(value.expires_at.saturating_duration_since(now))
+    }
+
+    fn expire_after_update(
+        &self,
+        _: &CacheKey,
+        value: &CachedString,
+        now: Instant,
+        _: Option<Duration>,
+    ) -> Option<Duration> {
+        Some(value.expires_at.saturating_duration_since(now))
+    }
 }
 
 #[derive(Debug)]
@@ -20,86 +48,98 @@ pub struct CacheStats {
     pub entry_count: u64,
 }
 
-/// In-process L1 hot-key cache backed by `moka::sync::Cache`, scoped per `(db, key)`.
-///
-/// Supports write-through updates/invalidation from the background worker and
-/// tracks both the Redis key's own TTL (`key_expires_at`) and a bounded L1
-/// revalidation deadline (`cache_expires_at`).
 pub struct L1Cache {
-    inner: Cache<(i16, String), CachedString>,
+    inner: Cache<CacheKey, CachedString>,
+    budget: Budget,
+    oversized: AtomicU64,
     hits: AtomicU64,
     misses: AtomicU64,
     invalidations: AtomicU64,
 }
 
+fn charge(key: &str, value: &Bytes) -> u64 {
+    (key.len() + value.len() + std::mem::size_of::<(CacheKey, CachedString)>()) as u64
+}
+
 impl L1Cache {
     pub fn new(max_capacity: u64) -> Self {
+        Self::with_limits(max_capacity, config::cache_max_bytes())
+    }
+
+    fn with_limits(entries: u64, bytes: u64) -> Self {
+        let budget = Budget::new(entries, bytes);
+        let inner = Cache::builder()
+            .max_capacity(budget.capacity)
+            .weigher(move |k: &CacheKey, v: &CachedString| budget.weight(charge(&k.1, &v.value)))
+            .expire_after(Deadline)
+            .build();
         Self {
-            inner: Cache::builder().max_capacity(max_capacity).build(),
+            inner,
+            budget,
+            oversized: AtomicU64::new(0),
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
             invalidations: AtomicU64::new(0),
         }
     }
 
-    pub fn get(&self, db: i16, key: &str) -> Option<Bytes> {
+    pub fn probe(&self, db: i16, key: &str) -> Option<Bytes> {
         if !config::cache_enabled() {
             return None;
         }
-
-        let cache_key = (db, key.to_string());
-        let now = Instant::now();
-        if let Some(entry) = self.inner.get(&cache_key) {
-            if let Some(key_exp) = entry.key_expires_at {
-                if now >= key_exp {
-                    self.inner.invalidate(&cache_key);
-                    self.misses.fetch_add(1, Ordering::Relaxed);
-                    return None;
-                }
-            }
-            if now >= entry.cache_expires_at {
-                self.inner.invalidate(&cache_key);
-                self.misses.fetch_add(1, Ordering::Relaxed);
-                return None;
-            }
-            self.hits.fetch_add(1, Ordering::Relaxed);
-            return Some(entry.value);
+        let cache_key = (db, key.to_owned());
+        let entry = self.inner.get(&cache_key)?;
+        if Instant::now() >= entry.expires_at {
+            self.inner.invalidate(&cache_key);
+            return None;
         }
+        self.hits.fetch_add(1, Ordering::Relaxed);
+        Some(entry.value)
+    }
 
-        self.misses.fetch_add(1, Ordering::Relaxed);
-        None
+    pub fn get(&self, db: i16, key: &str) -> Option<Bytes> {
+        let value = self.probe(db, key);
+        if value.is_none() && config::cache_enabled() {
+            self.misses.fetch_add(1, Ordering::Relaxed);
+        }
+        value
     }
 
     pub fn insert(&self, db: i16, key: String, value: Bytes, remaining_ttl: Option<Duration>) {
         if !config::cache_enabled() {
             return;
         }
-
-        let cache_key = (db, key);
-        let now = Instant::now();
-        let key_expires_at = match remaining_ttl {
-            Some(d) if d.is_zero() => {
-                self.inner.invalidate(&cache_key);
-                return;
+        let window = Duration::from_millis(config::cache_ttl_ms());
+        let lifetime = remaining_ttl.unwrap_or(window).min(window);
+        if lifetime.is_zero() || charge(&key, &value) > self.budget.capacity {
+            // An oversized replacement must never leave the previous value visible.
+            self.invalidate(db, &key);
+            if !lifetime.is_zero() {
+                self.oversized.fetch_add(1, Ordering::Relaxed);
             }
-            Some(d) => Some(now + d),
-            None => None,
-        };
-
-        let cache_ttl = Duration::from_millis(config::cache_ttl_ms());
-        let cache_expires_at = match key_expires_at {
-            Some(key_exp) => (now + cache_ttl).min(key_exp),
-            None => now + cache_ttl,
-        };
-
+            return;
+        }
         self.inner.insert(
-            cache_key,
+            (db, key),
             CachedString {
-                value,
-                key_expires_at,
-                cache_expires_at,
+                expires_at: Instant::now() + lifetime,
+                // A sliced Bytes may otherwise pin a much larger RESP frame.
+                value: Bytes::copy_from_slice(&value),
             },
         );
+    }
+
+    pub fn maintain(&self) {
+        self.inner.run_pending_tasks();
+    }
+
+    pub fn memory_info(&self) -> String {
+        format!(
+            "l1_cache_budget_bytes:{}\r\nl1_cache_weighted_bytes:{}\r\nl1_cache_oversized_skips:{}\r\n",
+            self.budget.capacity,
+            self.inner.weighted_size(),
+            self.oversized.load(Ordering::Relaxed)
+        )
     }
 
     pub fn invalidate(&self, db: i16, key: &str) {
@@ -120,5 +160,34 @@ impl L1Cache {
             invalidations: self.invalidations.load(Ordering::Relaxed),
             entry_count: self.inner.entry_count(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_replacement_invalidates_only_the_matching_db() {
+        let l1 = L1Cache::with_limits(4, 4096);
+        for db in [0, 1] {
+            l1.insert(db, "key".into(), Bytes::from_static(b"first"), None);
+        }
+        assert!(l1.get(0, "key").is_some());
+        l1.insert(0, "key".into(), Bytes::from(vec![0; 4096]), None);
+        assert!(l1.get(0, "key").is_none());
+        assert_eq!(l1.get(1, "key").unwrap().as_ref(), b"first");
+        assert_eq!(l1.oversized.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn expired_replacement_and_fast_path_do_not_double_count_misses() {
+        let l1 = L1Cache::with_limits(8, 4096);
+        l1.insert(0, "key".into(), Bytes::from_static(b"old"), None);
+        l1.insert(0, "key".into(), Bytes::new(), Some(Duration::ZERO));
+        assert!(l1.probe(0, "key").is_none());
+        assert!(l1.get(0, "key").is_none());
+        assert_eq!(l1.stats().misses, 1);
+        assert_eq!(l1.oversized.load(Ordering::Relaxed), 0);
     }
 }
