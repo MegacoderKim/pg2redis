@@ -404,7 +404,9 @@ pub fn cmd_config(args: &[Bytes]) -> RespValue {
         return RespValue::wrong_arity("config");
     }
     if !args[1].eq_ignore_ascii_case(b"GET") {
-        return RespValue::err("ERR only CONFIG GET is supported; configure pg_redis via PostgreSQL");
+        return RespValue::err(
+            "ERR only CONFIG GET is supported; configure pg_redis via PostgreSQL",
+        );
     }
     if args.len() < 3 {
         return RespValue::wrong_arity("config|get");
@@ -423,7 +425,10 @@ pub fn cmd_config(args: &[Bytes]) -> RespValue {
     ];
     let mut pairs = Vec::new();
     for (k, v) in all {
-        if patterns.iter().any(|p| crate::commands::keys::glob_match(p, k)) {
+        if patterns
+            .iter()
+            .any(|p| crate::commands::keys::glob_match(p, k))
+        {
             pairs.push((RespValue::bulk(k), RespValue::bulk(v)));
         }
     }
@@ -438,4 +443,51 @@ pub fn cmd_time() -> RespValue {
         RespValue::bulk(dur.as_secs().to_string()),
         RespValue::bulk(dur.subsec_micros().to_string()),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn b(s: &str) -> Bytes {
+        Bytes::from(s.to_owned())
+    }
+
+    #[test]
+    fn config_rejects_writes_and_deduplicates_get_patterns() {
+        assert!(matches!(
+            cmd_config(&[b("CONFIG")]),
+            RespValue::Error(msg) if msg.contains("wrong number of arguments")
+        ));
+        assert!(matches!(
+            cmd_config(&[b("CONFIG"), b("GET")]),
+            RespValue::Error(msg) if msg.contains("wrong number of arguments")
+        ));
+        for sub in ["SET", "RESETSTAT", "REWRITE"] {
+            assert!(matches!(
+                cmd_config(&[b("CONFIG"), b(sub), b("maxmemory"), b("64mb")]),
+                RespValue::Error(msg) if msg.contains("only CONFIG GET")
+            ));
+        }
+        assert_eq!(
+            cmd_config(&[b("CONFIG"), b("GET"), b("maxmemory")]),
+            RespValue::Map(vec![])
+        );
+        assert_eq!(
+            cmd_config(&[
+                b("CONFIG"),
+                b("gEt"),
+                b("databases"),
+                b("maxmemory-*"),
+                b("databases"),
+            ]),
+            RespValue::Map(vec![
+                (RespValue::bulk("databases"), RespValue::bulk("16")),
+                (
+                    RespValue::bulk("maxmemory-policy"),
+                    RespValue::bulk("noeviction"),
+                ),
+            ])
+        );
+    }
 }
