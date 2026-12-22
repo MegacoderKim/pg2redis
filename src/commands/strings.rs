@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use pgrx::prelude::*;
 use pgrx::spi::{SpiClient, SpiResult};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::cache::L1Cache;
 use crate::protocol::{format_score, RespValue};
@@ -55,6 +55,7 @@ pub fn get_from_db(
     db: i16,
     key: &str,
 ) -> SpiResult<Option<Bytes>> {
+    let started = Instant::now();
     let table = match plans {
         Some(p) => client.select(
             &p.string_get,
@@ -83,11 +84,14 @@ pub fn get_from_db(
         Some(raw) => {
             let bytes = Bytes::from(raw);
             if let Some(c) = cache {
-                let rem = ttl_secs.and_then(|s| {
-                    if s > 0.0 {
-                        Some(Duration::from_secs_f64(s))
+                let elapsed = started.elapsed();
+                let rem = ttl_secs.map(|s| {
+                    if s > 0.0 && s.is_finite() {
+                        Duration::try_from_secs_f64(s)
+                            .unwrap_or(Duration::MAX)
+                            .saturating_sub(elapsed)
                     } else {
-                        None
+                        Duration::ZERO
                     }
                 });
                 c.insert(db, key.to_string(), bytes.clone(), rem);
@@ -318,6 +322,7 @@ fn write_string(
             }
         }
         SetExpiry::Millis(ms) => {
+            let started = Instant::now();
             match plans {
                 Some(p) => {
                     client.update(
@@ -345,12 +350,8 @@ fn write_string(
                 }
             }
             if let Some(c) = cache {
-                c.insert(
-                    db,
-                    key.to_string(),
-                    value.clone(),
-                    Some(Duration::from_millis(ms as u64)),
-                );
+                let rem = Duration::from_millis(ms as u64).saturating_sub(started.elapsed());
+                c.insert(db, key.to_string(), value.clone(), Some(rem));
             }
         }
         SetExpiry::KeepTtl => {
@@ -611,6 +612,7 @@ pub fn cmd_getex(
                     c.invalidate(db, &key);
                 }
             } else {
+                let started = Instant::now();
                 client.update(
                     "UPDATE pg_redis_strings \
                      SET expires_at = NOW() + ($3 * INTERVAL '1 millisecond') \
@@ -623,7 +625,8 @@ pub fn cmd_getex(
                     ]),
                 )?;
                 if let Some(c) = cache {
-                    c.insert(db, key, val.clone(), Some(Duration::from_millis(ms as u64)));
+                    let rem = Duration::from_millis(ms as u64).saturating_sub(started.elapsed());
+                    c.insert(db, key, val.clone(), Some(rem));
                 }
             }
         }

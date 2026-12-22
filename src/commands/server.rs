@@ -350,6 +350,9 @@ pub fn cmd_command(args: &[Bytes]) -> RespValue {
 
 pub fn cmd_info(cache: Option<&L1Cache>, clients: Option<&ClientRegistry>) -> RespValue {
     let connected_clients = clients.map(ClientRegistry::count).unwrap_or(0);
+    if let Some(c) = cache {
+        c.maintain();
+    }
     let cache_section = if let Some(c) = cache {
         let st = c.stats();
         format!(

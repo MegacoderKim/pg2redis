@@ -83,4 +83,40 @@ expect "$(metric ttl_sweep_errors)" 0
 [[ $(metric ttl_expired_collections) -ge 1501 ]]
 expect "$(metric ttl_string_backlog_ms)" 0
 expect "$(metric ttl_collection_backlog_ms)" 0
+
+# Verify expiry queries use the dedicated partial / expiry indexes once planner stats exist.
+sql "ANALYZE pg_redis_strings; ANALYZE pg_redis_key_expiry;" >/dev/null
+plan_str=$(sql "SET enable_seqscan = off; EXPLAIN SELECT 1 FROM pg_redis_strings WHERE expires_at IS NOT NULL AND expires_at <= now() ORDER BY expires_at LIMIT 1")
+[[ "$plan_str" == *idx_redis_strings_expiry* ]]
+plan_col=$(sql "SET enable_seqscan = off; EXPLAIN SELECT 1 FROM pg_redis_key_expiry WHERE expires_at <= now() ORDER BY expires_at LIMIT 1")
+[[ "$plan_col" == *idx_redis_key_expiry_at* ]]
+
+# Verify L1 cache consistency after a PostgreSQL transaction abort (MULTI/EXEC & pipelined batch).
+sql "CREATE OR REPLACE FUNCTION pg_redis_fail_boom() RETURNS trigger AS \$\$
+BEGIN
+    IF NEW.key = 'tx_boom' THEN
+        RAISE EXCEPTION 'simulated transaction failure';
+    END IF;
+    RETURN NEW;
+END;
+\$\$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_pg_redis_fail_boom ON pg_redis_strings;
+CREATE TRIGGER trg_pg_redis_fail_boom BEFORE INSERT OR UPDATE ON pg_redis_strings
+    FOR EACH ROW EXECUTE FUNCTION pg_redis_fail_boom();" >/dev/null
+
+# 1) MULTI/EXEC abort must roll back PG AND discard uncommitted L1 writes.
+docker exec "$cid" sh -c "printf '*1\r\n\$5\r\nMULTI\r\n*3\r\n\$3\r\nSET\r\n\$10\r\ntx:aborted\r\n\$7\r\nphantom\r\n*3\r\n\$3\r\nSET\r\n\$7\r\ntx_boom\r\n\$4\r\nboom\r\n*1\r\n\$4\r\nEXEC\r\n' | nc -w 2 127.0.0.1 6379" | grep -q 'simulated transaction failure'
+expect "$(redis PING)" PONG
+expect "$(redis GET tx:aborted)" ""
+expect "$(sql "SELECT count(*) FROM pg_redis_strings WHERE db=0 AND key='tx:aborted'")" 0
+
+# 2) Pipelined batch abort must also roll back PG and leave L1 clean.
+docker exec "$cid" sh -c "printf '*3\r\n\$3\r\nSET\r\n\$15\r\ntx:pipe_aborted\r\n\$8\r\nphantom2\r\n*3\r\n\$3\r\nSET\r\n\$7\r\ntx_boom\r\n\$4\r\nboom\r\n' | nc -w 2 127.0.0.1 6379" | grep -q 'simulated transaction failure'
+expect "$(redis PING)" PONG
+expect "$(redis GET tx:pipe_aborted)" ""
+expect "$(sql "SELECT count(*) FROM pg_redis_strings WHERE db=0 AND key='tx:pipe_aborted'")" 0
+
+sql "DROP TRIGGER IF EXISTS trg_pg_redis_fail_boom ON pg_redis_strings; DROP FUNCTION IF EXISTS pg_redis_fail_boom();" >/dev/null
+expect "$(redis SET tx:recovered ok)" OK
+expect "$(redis GET tx:recovered)" ok
 echo "PostgreSQL $major cache and expiration checks passed"

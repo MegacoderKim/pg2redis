@@ -57,8 +57,14 @@ pub struct L1Cache {
     invalidations: AtomicU64,
 }
 
+// Approximate per-entry overhead inside Moka (`ValueEntry`, Arcs, hash bucket, timer wheel).
+const MOKA_ENTRY_OVERHEAD: usize = 160;
+
 fn charge(key: &str, value: &Bytes) -> u64 {
-    (key.len() + value.len() + std::mem::size_of::<(CacheKey, CachedString)>()) as u64
+    key.len()
+        .saturating_add(value.len())
+        .saturating_add(std::mem::size_of::<(CacheKey, CachedString)>())
+        .saturating_add(MOKA_ENTRY_OVERHEAD) as u64
 }
 
 impl L1Cache {

@@ -346,7 +346,7 @@ pub fn expiry_lag(client: &SpiClient) -> SpiResult<(i64, i64)> {
         .select(
             "SELECT \
                 COALESCE((SELECT 1 + FLOOR(EXTRACT(EPOCH FROM (now() - expires_at)) * 1000)::bigint \
-                    FROM pg_redis_strings WHERE expires_at <= now() ORDER BY expires_at LIMIT 1), 0), \
+                    FROM pg_redis_strings WHERE expires_at IS NOT NULL AND expires_at <= now() ORDER BY expires_at LIMIT 1), 0), \
                 COALESCE((SELECT 1 + FLOOR(EXTRACT(EPOCH FROM (now() - expires_at)) * 1000)::bigint \
                     FROM pg_redis_key_expiry WHERE expires_at <= now() ORDER BY expires_at LIMIT 1), 0)",
             None,
@@ -356,4 +356,51 @@ pub fn expiry_lag(client: &SpiClient) -> SpiResult<(i64, i64)> {
     let strings: Option<i64> = row.get(1)?;
     let collections: Option<i64> = row.get(2)?;
     Ok((strings.unwrap_or(0), collections.unwrap_or(0)))
+}
+
+/// Run a PostgreSQL background worker transaction with explicit error recovery.
+///
+/// Unlike `BackgroundWorker::transaction`, PostgreSQL `ERROR`s and inner `Err` returns
+/// are caught via `PgTryBuilder`, cleanly aborted with `AbortCurrentTransaction()`,
+/// and returned as `Err(message)` so callers can invalidate L1 state and keep the
+/// background worker healthy.
+pub fn run_worker_transaction<F, R>(body: F) -> Result<R, String>
+where
+    F: FnOnce() -> Result<R, String> + std::panic::UnwindSafe + std::panic::RefUnwindSafe,
+{
+    unsafe {
+        pg_sys::SetCurrentStatementStartTimestamp();
+        pg_sys::StartTransactionCommand();
+        pg_sys::PushActiveSnapshot(pg_sys::GetTransactionSnapshot());
+    }
+
+    let res: Result<R, String> = pgrx::PgTryBuilder::new(move || {
+        let out = body()?;
+        unsafe {
+            pg_sys::PopActiveSnapshot();
+            pg_sys::CommitTransactionCommand();
+        }
+        Ok(out)
+    })
+    .catch_others(|err| {
+        let msg = match &err {
+            pgrx::pg_sys::panic::CaughtError::PostgresError(r)
+            | pgrx::pg_sys::panic::CaughtError::ErrorReport(r)
+            | pgrx::pg_sys::panic::CaughtError::RustPanic { ereport: r, .. } => {
+                r.message().to_string()
+            }
+        };
+        Err(msg)
+    })
+    .execute();
+
+    if res.is_err() {
+        unsafe {
+            if pg_sys::IsTransactionState() {
+                pg_sys::AbortCurrentTransaction();
+            }
+        }
+    }
+
+    res
 }

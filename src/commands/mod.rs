@@ -8,7 +8,6 @@ pub mod strings;
 pub mod zsets;
 
 use bytes::Bytes;
-use pgrx::bgworkers::BackgroundWorker;
 use pgrx::spi::{Spi, SpiClient, SpiResult};
 use std::panic::AssertUnwindSafe;
 
@@ -921,21 +920,22 @@ pub fn execute_batch_in_worker(
         }
 
         let chunk = &batch[chunk_start..idx];
-        let mut conn_guard = AssertUnwindSafe(&mut *conn);
-        let cache_guard = AssertUnwindSafe(cache);
-        let plans_guard = AssertUnwindSafe(plans);
-        let lua_guard = AssertUnwindSafe(lua);
-        let pubsub_guard = AssertUnwindSafe(pubsub);
-        let clients_guard = AssertUnwindSafe(clients);
-        let chunk_guard = AssertUnwindSafe(chunk);
+        let chunk_len = chunk.len();
+        let tx_res: Result<(Vec<(RespValue, RespVersion)>, Vec<(i16, String)>), String> = {
+            let mut conn_guard = AssertUnwindSafe(&mut *conn);
+            let cache_guard = AssertUnwindSafe(cache);
+            let plans_guard = AssertUnwindSafe(plans);
+            let lua_guard = AssertUnwindSafe(lua);
+            let pubsub_guard = AssertUnwindSafe(pubsub);
+            let clients_guard = AssertUnwindSafe(clients);
+            let chunk_guard = AssertUnwindSafe(chunk);
 
-        let (tx_results, mutated_keys): (Vec<(RespValue, RespVersion)>, Vec<(i16, String)>) =
-            BackgroundWorker::transaction(move || {
+            crate::storage::run_worker_transaction(move || {
                 Spi::connect(|mut client| {
                     let mut out = Vec::with_capacity(chunk_guard.len());
                     let mut mutated = Vec::new();
                     for args in *chunk_guard {
-                        let val = match dispatch_with_spi(
+                        let val = dispatch_with_spi(
                             &mut client,
                             *plans_guard,
                             *cache_guard,
@@ -945,25 +945,39 @@ pub fn execute_batch_in_worker(
                             *conn_guard,
                             args,
                             &mut mutated,
-                        ) {
-                            Ok(v) => v,
-                            Err(e) => RespValue::err(format!("ERR internal database SPI error: {e}")),
-                        };
+                        )
+                        .map_err(|e| format!("internal database SPI error: {e}"))?;
                         out.push((val, conn_guard.protocol));
                         if conn_guard.should_quit {
                             break;
                         }
                     }
-                    (out, mutated)
+                    Ok((out, mutated))
                 })
-            });
+            })
+        };
 
-        // Notify blocked waiters AFTER transaction commit so new rows are 100% visible via MVCC
-        if let Some(n) = notifier {
-            n.notify_many(&mutated_keys);
+        match tx_res {
+            Ok((tx_results, mutated_keys)) => {
+                // Notify blocked waiters AFTER transaction commit so new rows are 100% visible via MVCC
+                if let Some(n) = notifier {
+                    n.notify_many(&mutated_keys);
+                }
+                responses.extend(tx_results);
+            }
+            Err(err_msg) => {
+                // Transaction aborted: discard any uncommitted L1 writes from this chunk.
+                if let Some(c) = cache {
+                    c.clear();
+                    c.maintain();
+                }
+                conn.in_multi = false;
+                conn.multi_queue.clear();
+                for _ in 0..chunk_len {
+                    responses.push((RespValue::err(format!("ERR {err_msg}")), conn.protocol));
+                }
+            }
         }
-
-        responses.extend(tx_results);
         if conn.should_quit {
             return responses;
         }

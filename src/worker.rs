@@ -302,6 +302,7 @@ pub extern "C" fn pg_redis_bgworker_main(_arg: pg_sys::Datum) {
                     }
                     // Don't resurrect stale entries when re-enabling the cache.
                     cache_house.clear();
+                    cache_house.maintain();
                     pgrx::log!("pg_redis_core: reloaded GUC configuration on SIGHUP");
                     if tls_port > 0 {
                         match tls::build_tls_acceptor_from_config() {
@@ -331,12 +332,13 @@ pub extern "C" fn pg_redis_bgworker_main(_arg: pg_sys::Datum) {
                 // One transaction per tick. Never spin on locked rows or a slow sweep.
                 let started = Instant::now();
                 let plans_guard = AssertUnwindSafe(plans_evict.as_ref().as_ref());
-                let result = BackgroundWorker::transaction(move || {
+                let result = storage::run_worker_transaction(move || {
                     Spi::connect(|mut client| -> pgrx::spi::SpiResult<_> {
                         let batch = storage::evict_expired_batch(&mut client, *plans_guard)?;
                         let lag = storage::expiry_lag(&client)?;
                         Ok((batch, lag))
                     })
+                    .map_err(|e| e.to_string())
                 });
                 last_eviction = Instant::now();
                 if let Err(e) = &result {
