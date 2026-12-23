@@ -84,6 +84,13 @@ expect "$(metric ttl_sweep_errors)" 0
 expect "$(metric ttl_string_backlog_ms)" 0
 expect "$(metric ttl_collection_backlog_ms)" 0
 
+# Verify background worker flushes pgstat tuple counters so autovacuum sees RESP & sweep churn.
+sleep 1
+stat_del=$(sql "SELECT n_tup_del FROM pg_stat_user_tables WHERE relname = 'pg_redis_strings'")
+[[ "$stat_del" -ge 2501 ]]
+stat_ins=$(sql "SELECT n_tup_ins FROM pg_stat_user_tables WHERE relname = 'pg_redis_strings'")
+[[ "$stat_ins" -gt 0 ]]
+
 # Verify expiry queries use the dedicated partial / expiry indexes once planner stats exist.
 sql "ANALYZE pg_redis_strings; ANALYZE pg_redis_key_expiry;" >/dev/null
 plan_str=$(sql "SET enable_seqscan = off; EXPLAIN SELECT 1 FROM pg_redis_strings WHERE expires_at IS NOT NULL AND expires_at <= now() ORDER BY expires_at LIMIT 1")

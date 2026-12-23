@@ -289,6 +289,13 @@ pub extern "C" fn pg_redis_bgworker_main(_arg: pg_sys::Datum) {
             loop {
                 signal_tick.tick().await;
                 cache_house.maintain();
+                // Flush pending relation stats (n_tup_ins/upd/del, n_dead_tup) to PostgreSQL's
+                // stats collector so autovacuum and autoanalyze see RESP and TTL sweep churn.
+                unsafe {
+                    if !pg_sys::IsTransactionState() {
+                        let _ = pg_sys::pgstat_report_stat(false);
+                    }
+                }
 
                 if should_shutdown() {
                     pgrx::log!("pg_redis_core: SIGTERM received, shutting down RESP listener");

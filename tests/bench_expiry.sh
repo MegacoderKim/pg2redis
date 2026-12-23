@@ -45,7 +45,7 @@ SQL
     writer=$!
     sample() {
         local phase=$1
-        local pg_stats info_raw bench_line rss_kib
+        local pg_stats info_raw bench_line rss_kib rss_anon_kib
         local ttl_sweeps ttl_exp_str ttl_last_us ttl_str_lag l1_entries l1_bytes l1_hits l1_misses l1_ratio
         local get_rps get_p50 get_p95 get_p99
 
@@ -77,11 +77,12 @@ SQL
         l1_ratio=$(awk -v h="$l1_hits" -v m="$l1_misses" 'BEGIN { tot = h + m; if (tot > 0) printf "%.4f", h / tot; else printf "0.0000" }')
 
         rss_kib=$(docker exec "$cid" awk '/^VmRSS:/ { print $2 }' "/proc/${worker_pid}/status" 2>/dev/null || echo 0)
+        rss_anon_kib=$(docker exec "$cid" awk '/^RssAnon:/ { print $2 }' "/proc/${worker_pid}/status" 2>/dev/null || echo 0)
 
         [[ -n "$pg_stats" && -n "$get_p99" ]]
-        printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
+        printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
             "$pg_stats" "$ttl_sweeps" "$ttl_exp_str" "$ttl_last_us" "$ttl_str_lag" \
-            "$rss_kib" "$l1_entries" "$l1_bytes" "$l1_hits" "$l1_misses" "$l1_ratio" \
+            "$rss_kib" "$rss_anon_kib" "$l1_entries" "$l1_bytes" "$l1_hits" "$l1_misses" "$l1_ratio" \
             "$get_rps" "$get_p50" "$get_p95" "$get_p99"
     }
     while kill -0 "$writer" 2>/dev/null; do
@@ -96,7 +97,7 @@ SQL
     sample vacuum
 )
 
-echo 'target_writes_per_s,actual_writes_per_s,burst,phase,unix_s,sequence_value,overdue_rows,oldest_ms,estimated_dead_tuples,heap_bytes,index_bytes,autovacuums,wal_bytes,ttl_sweeps,ttl_expired_strings,ttl_last_sweep_us,ttl_string_backlog_ms,worker_rss_kib,l1_entries,l1_weighted_bytes,l1_hits,l1_misses,l1_hit_ratio,get_rps,get_p50_ms,get_p95_ms,get_p99_ms'
+echo 'target_writes_per_s,actual_writes_per_s,burst,phase,unix_s,sequence_value,overdue_rows,oldest_ms,estimated_dead_tuples,heap_bytes,index_bytes,autovacuums,wal_bytes,ttl_sweeps,ttl_expired_strings,ttl_last_sweep_us,ttl_string_backlog_ms,worker_rss_kib,worker_rss_anon_kib,l1_entries,l1_weighted_bytes,l1_hits,l1_misses,l1_hit_ratio,get_rps,get_p50_ms,get_p95_ms,get_p99_ms'
 for rate in "${RATES[@]}"; do
     for burst in "${BURSTS[@]}"; do
         run_case "$rate" "$burst"
