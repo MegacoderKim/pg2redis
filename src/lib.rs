@@ -3,6 +3,7 @@ mod clients;
 mod commands;
 mod config;
 mod lua;
+mod maintenance;
 mod notify;
 mod protocol;
 mod pubsub;
@@ -169,10 +170,11 @@ pub fn redis_dispatcher(
     }
 }
 
-/// Execute one batch of ctid-based TTL eviction on `pg_redis_strings` (RFC §5.6).
+/// Expire one batch per key class and return the total number of keys removed.
 #[pg_extern]
 pub fn pg_redis_evict_expired() -> i64 {
     Spi::connect(|mut client| storage::evict_expired_batch(&mut client, None))
+        .map(|batch| batch.strings + batch.collections)
         .unwrap_or(0) as i64
 }
 

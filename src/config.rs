@@ -15,6 +15,8 @@ pub static CACHE_ENABLED: GucSetting<bool> = GucSetting::<bool>::new(true);
 
 pub static CACHE_CAPACITY: GucSetting<i32> = GucSetting::<i32>::new(10_000);
 
+pub static CACHE_MAX_BYTES: GucSetting<i32> = GucSetting::<i32>::new(67_108_864);
+pub static EVICTION_MAX_BATCHES: GucSetting<i32> = GucSetting::<i32>::new(4);
 pub static CACHE_TTL_MS: GucSetting<i32> = GucSetting::<i32>::new(500);
 
 pub static EVICTION_INTERVAL_MS: GucSetting<i32> = GucSetting::<i32>::new(5_000);
@@ -112,6 +114,28 @@ pub fn register_gucs(in_shared_preload: bool) {
         0,
         10_000_000,
         startup_ctx(),
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        "pg_redis.cache_max_bytes",
+        "L1 weighted capacity in bytes. Zero disables L1.",
+        "Defaults to 64 MiB. Includes a minimum entry charge to honor cache_capacity.",
+        &CACHE_MAX_BYTES,
+        0,
+        i32::MAX,
+        startup_ctx(),
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        "pg_redis.eviction_max_batches",
+        "Maximum separate TTL transactions in one maintenance burst.",
+        "Defaults to four. Set to one to disable catch-up passes.",
+        &EVICTION_MAX_BATCHES,
+        1,
+        16,
+        GucContext::Sighup,
         GucFlags::default(),
     );
 
@@ -274,7 +298,15 @@ pub fn unlogged() -> bool {
 }
 
 pub fn cache_enabled() -> bool {
-    CACHE_ENABLED.get() && CACHE_CAPACITY.get() > 0 && CACHE_TTL_MS.get() > 0
+    CACHE_ENABLED.get() && cache_capacity() > 0 && cache_max_bytes() > 0 && cache_ttl_ms() > 0
+}
+
+pub fn cache_max_bytes() -> u64 {
+    CACHE_MAX_BYTES.get().max(0) as u64
+}
+
+pub fn eviction_max_batches() -> u32 {
+    EVICTION_MAX_BATCHES.get().clamp(1, 16) as u32
 }
 
 pub fn cache_capacity() -> u64 {

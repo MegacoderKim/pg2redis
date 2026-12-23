@@ -350,6 +350,9 @@ pub fn cmd_command(args: &[Bytes]) -> RespValue {
 
 pub fn cmd_info(cache: Option<&L1Cache>, clients: Option<&ClientRegistry>) -> RespValue {
     let connected_clients = clients.map(ClientRegistry::count).unwrap_or(0);
+    if let Some(c) = cache {
+        c.maintain();
+    }
     let cache_section = if let Some(c) = cache {
         let st = c.stats();
         format!(
@@ -363,6 +366,9 @@ pub fn cmd_info(cache: Option<&L1Cache>, clients: Option<&ClientRegistry>) -> Re
     } else {
         "l1_cache_enabled:0\r\n".to_string()
     };
+
+    let memory = cache.map(|c| c.memory_info()).unwrap_or_default();
+    let maintenance = crate::maintenance::info();
 
     let info = format!(
         "# Server\r\n\
@@ -380,6 +386,8 @@ pub fn cmd_info(cache: Option<&L1Cache>, clients: Option<&ClientRegistry>) -> Re
          \r\n\
          # Memory\r\n\
          maxmemory_policy:noeviction\r\n\
+         {memory}\
+         {maintenance}\
          \r\n\
          # Stats\r\n\
          {}\r\n\

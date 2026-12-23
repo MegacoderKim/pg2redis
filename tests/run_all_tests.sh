@@ -56,6 +56,10 @@ echo " 9. Running v0.5.0 Optional TLS & mTLS suite (rediss://)"
 echo "============================================================"
 bash ./tests/test_v050_tls.sh 15
 
+for major in 15 16; do
+    bash ./tests/test_cache_expiry.sh "$major"
+done
+
 echo "============================================================"
 echo " 10. Running pgrx in-PostgreSQL tests (cargo pgrx test & run pg15)"
 echo "============================================================"
