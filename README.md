@@ -94,11 +94,16 @@ Runs raw TCP RESP tests, Python (`FastAPI` + `redis-py` + `psycopg`), Go (`go-re
 | `pg_redis.eviction_max_batches` | `4` | Maximum passes per expiry burst. Use 1 for the original cadence. |
 | `pg_redis.cache_ttl_ms` | `500` | Max L1 cache entry revalidation window (ms) |
 | `pg_redis.eviction_interval_ms` | `5000` | Interval between `ctid`-batched TTL eviction runs (ms) |
+| `pg_redis.disposable_db` | `0` | Reserve a nonzero logical DB for early eviction. Disabled by default. |
+| `pg_redis.disposable_prefix` | *(unset)* | Literal prefix of disposable strings with a TTL. Required for early eviction. |
+| `pg_redis.disposable_max_keys` | `0` | Soft quota for matching TTL strings. Zero disables early eviction. |
 | `pg_redis.requirepass` | *(unset)* | Optional password enforced on `AUTH` / `HELLO ... AUTH` (`SUPERUSER_ONLY`) |
 | `pg_redis.lua_time_limit_ms` | `5000` | Max execution time per Lua `EVAL`/`EVALSHA` script in ms (`0` disables) |
 | `pg_redis.max_clients` | `1000` | Max concurrent RESP TCP connections |
 | `pg_redis.max_frame_bytes` | `67108864` | Max buffered RESP request bytes per connection (64 MiB) |
 | `pg_redis.pubsub_queue_size` | `4096` | Bounded per-subscriber Pub/Sub message queue capacity |
+
+Keep BullMQ and locks outside any disposable namespace. [Configuration and examples](docs/getting-started/configuration.md#optional-eviction-of-disposable-strings) cover the opt-in quota. [Performance and benchmarks](docs/architecture/performance.md) describes cache accounting, expiry metrics and the isolated churn benchmark.
 
 ## SQL Functions
 

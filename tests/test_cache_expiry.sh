@@ -8,6 +8,8 @@ image="pg2redis:pg$major"
 docker build --build-arg "PG_MAJOR=$major" -f docker/Dockerfile --target runtime -t "$image" .
 cid=$(docker run --rm -d --network none -e POSTGRES_PASSWORD=test "$image" postgres \
     -c shared_preload_libraries=pg_redis_core -c pg_redis.bind_address=127.0.0.1 \
+    -c pg_redis.disposable_db=2 -c pg_redis.disposable_prefix='cache:' \
+    -c pg_redis.disposable_max_keys=2 \
     -c pg_redis.cache_capacity=8 -c pg_redis.cache_max_bytes=4096 \
     -c pg_redis.cache_ttl_ms=60000 -c pg_redis.eviction_interval_ms=3000 \
     -c pg_redis.eviction_max_batches=4)
@@ -126,4 +128,32 @@ expect "$(sql "SELECT count(*) FROM pg_redis_strings WHERE db=0 AND key='tx:pipe
 sql "DROP TRIGGER IF EXISTS trg_pg_redis_fail_boom ON pg_redis_strings; DROP FUNCTION IF EXISTS pg_redis_fail_boom();" >/dev/null
 expect "$(redis SET tx:recovered ok)" OK
 expect "$(redis GET tx:recovered)" ok
+
+# L1 stays valid for 60 s. An early eviction must invalidate that entry immediately.
+expect "$(metric disposable_policy)" volatile-ttl
+expect "$(redis -n 2 SET cache:permanent permanent)" OK
+expect "$(redis -n 2 SET bull:lock lock EX 90)" OK
+expect "$(redis -n 2 SET Cache:wrongcase preserved EX 90)" OK
+expect "$(redis -n 2 HSET cache:hash field protected)" 1
+expect "$(redis -n 2 EXPIRE cache:hash 90)" 1
+for db in 0 1 2; do
+    expect "$(redis -n "$db" SET cache:soon a EX 100)" OK
+    expect "$(redis -n "$db" SET cache:later b EX 200)" OK
+    expect "$(redis -n "$db" SET cache:last c EX 300)" OK
+done
+for _ in {1..30}; do
+    if [[ $(metric disposable_evicted_keys) == 1 ]]; then break; fi
+    sleep 0.2
+done
+expect "$(metric disposable_evicted_keys)" 1
+expect "$(redis -n 2 GET cache:soon)" ""
+expect "$(redis -n 2 GET cache:later)" b
+expect "$(redis -n 2 GET cache:last)" c
+expect "$(redis -n 2 GET cache:permanent)" permanent
+expect "$(redis -n 2 HGET cache:hash field)" protected
+expect "$(redis -n 2 GET bull:lock)" lock
+expect "$(redis -n 2 GET Cache:wrongcase)" preserved
+expect "$(redis GET cache:soon)" a
+expect "$(redis -n 1 GET cache:soon)" a
+expect "$(sql "SELECT count(*) FROM pg_redis_strings WHERE db=2 AND key='cache:soon'")" 0
 echo "PostgreSQL $major cache and expiration checks passed"
