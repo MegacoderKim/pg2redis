@@ -67,6 +67,26 @@ Measured inside the `pg_redis_core:latest` Docker container (`postgres:15-bookwo
 | Pipelined `SET` (`-P 16`, 10 clients) | `UNLOGGED` (WAL bypass) | **8,542 req/s** | `9.22 ms` |
 | Hot-key `GET` (`-P 16`, 10 clients) | In-process L1 `moka` cache | **504,000 req/s** | `0.27 ms` |
 
+### Sustained TTL Churn Benchmark (PostgreSQL 16, 120 s per Case)
+
+Measured in isolated `postgres:16-bookworm` containers (`arm64`, 512-byte values with 1 s TTL, `pg_redis.eviction_interval_ms = 5000`, concurrent `redis-benchmark -n 5000 -c 8 -r 120 -t get` against 100 hot keys + 20 missing keys) using `bash tests/bench_expiry.sh 16 120`:
+
+| Target Rate | Mode (`eviction_max_batches`) | Actual Write TPS | End / Drain Overdue Rows | Peak / End Oldest Overdue | Peak Dead Tuples | Heap Mid / End / Post-VACUUM | Index End | Autovacuums | WAL Generated | Worker `RssAnon` / `VmRSS` | Concurrent `GET` (`p50` / `p95` / `p99`, L1 Hit Ratio) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `100 w/s` | Baseline (`1`) | `99.9 /s` | `58` / `0` | `4.9 s` / `4.1 s` | `6,551` | `4.2` / `4.7` / `0.01 MiB` | `880 KiB` | `2` | `10.98 MiB` | `5.81` / `31.4 MiB` | `0.039` / `0.071` / `0.127 ms` (`81.2%`) |
+| `100 w/s` | Adaptive (`4`) | `99.4 /s` | `57` / `0` | `4.8 s` / `4.4 s` | `6,067` | `4.2` / `4.7` / `0.01 MiB` | `872 KiB` | `2` | `10.93 MiB` | `5.80` / `31.1 MiB` | `0.039` / `0.071` / `0.127 ms` (`81.3%`) |
+| `250 w/s` | Baseline (`1`) | `253.5 /s` | `6,546` / `4,546` | `27.4 s` / `28.8 s` | `13,000` | `10.7` / `13.8` / `13.8 MiB` | `2,040 KiB` | `2` | `26.73 MiB` | `6.01` / `38.9 MiB` | `0.039` / `0.071` / `0.127 ms` (`81.3%`) |
+| `250 w/s` | Adaptive (`4`) | `248.4 /s` | **`0` / `0`** | **`5.0 s` / `0 s`** | `15,512` | `10.5` / `11.3` / **`0.01 MiB`** | `1,696 KiB` | `2` | `27.02 MiB` | `5.80` / `39.8 MiB` | `0.039` / `0.071` / `0.127 ms` (`81.6%`) |
+| `500 w/s` | Baseline (`1`) | `501.8 /s` | `36,214` / `34,214` | `72.5 s` / `76.0 s` | `12,000` | `21.2` / `34.8` / `34.8 MiB` | `3,936 KiB` | `2` | `49.92 MiB` | `5.86` / `48.9 MiB` | `0.039` / `0.071` / `0.127 ms` (`81.3%`) |
+| `500 w/s` | Adaptive (`4`) | `498.9 /s` | **`0` / `0`** | **`2.3 s` / `0 s`** | `29,181` | `21.1` / `22.0` / **`0.01 MiB`** | `2,768 KiB` | `2` | `54.09 MiB` | `5.85` / `52.3 MiB` | `0.039` / `0.079` / `0.127 ms` (`81.3%`) |
+
+Key takeaways:
+
+- **Unbounded vs. bounded growth:** Baseline single-batch cleanup caps out at `200 keys/s` (`1,000` rows per `5 s`). Above `200 w/s`, overdue rows and heap size grow without bound and `VACUUM` cannot reclaim undeleted expired rows (`34.8 MiB` stuck at `500 w/s`). Adaptive bursts (`eviction_max_batches = 4`, up to `800 keys/s`) drain `500 w/s` down to `0` overdue rows while autovacuum stabilizes the heap around `~21–22 MiB` between vacuum cycles (`8 KiB` post-`VACUUM`).
+- **Low concurrent latency impact:** Because catch-up passes run as short separate transactions (`~5.5 ms` median) spaced `100 ms` apart, concurrent `GET` throughput stays at `~138K req/s` (`p50 = 0.039 ms`, `p99 = 0.127 ms`, max `p99 = 0.431 ms`).
+- **Flat private worker memory:** Worker private RSS (`RssAnon`) stays flat at `~5.8–6.0 MiB` across all cases; `VmRSS` growth (`22 → 52 MiB`) reflects mapped PostgreSQL `shared_buffers` pages (`RssShmem`), not Rust heap growth.
+- **Autovacuum visibility:** The background worker periodically flushes relation stats via `pgstat_report_stat(false)` so PostgreSQL autovacuum and autoanalyze observe RESP-driven inserts, updates, and TTL deletes even without external SQL traffic.
+
 Inspect live client counts and L1 cache hit/miss counters anytime via `redis-cli INFO`:
 
 ```text
