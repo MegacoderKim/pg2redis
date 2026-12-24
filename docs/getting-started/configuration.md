@@ -1,6 +1,37 @@
 # Configuration & SQL API
 
-`pg_redis_core` is configured via native PostgreSQL GUC parameters (`postgresql.conf` or `-c` CLI flags) and exposes SQL helper functions for runtime administration.
+`pg_redis_core` is configured via native PostgreSQL GUC parameters (`postgresql.conf`, `ALTER SYSTEM`, `-c` CLI flags, or `PG_REDIS_*` Docker environment variables) and exposes SQL helper functions for runtime administration.
+
+## Docker Environment Variables
+
+When running the official Docker image, the container entrypoint (`/usr/local/bin/pg-redis-entrypoint.sh`) translates `PG_REDIS_*` environment variables into a mode-`0600` PostgreSQL configuration file (`/run/postgresql/pg_redis.conf`) included from `$PGDATA/postgresql.conf` before launching PostgreSQL. PostgreSQL GUCs remain the single source of truth — `SHOW pg_redis.*`, `pg_settings`, and `SELECT pg_reload_conf();` work identically.
+
+- **1-to-1 naming:** Every `pg_redis.<name>` GUC maps to `PG_REDIS_<UPPER_NAME>` (for example, `pg_redis.port` → `PG_REDIS_PORT`, `pg_redis.cache_max_bytes` → `PG_REDIS_CACHE_MAX_BYTES`, `pg_redis.tls_cert_file` → `PG_REDIS_TLS_CERT_FILE`).
+- **File-backed secrets (`*_FILE`):** Any supported variable also accepts a `<VAR>_FILE` form (for example, `PG_REDIS_REQUIREPASS_FILE=/run/secrets/pg_redis_pass`) that reads a single-line value from disk, trims a single trailing newline, writes it to `/run/postgresql/pg_redis.conf` (`0600`, owned by `postgres`), and scrubs all `PG_REDIS_*` variables from the `postgres` process environment so secrets never appear in `ps` or `/proc/<pid>/environ`.
+- **Fail-fast validation:** Unknown `PG_REDIS_*` variables (typos), mutually exclusive `<VAR>` + `<VAR>_FILE` pairs, unreadable secret files, embedded newlines/NUL bytes, and invalid integer/boolean values fail container startup immediately with an actionable error.
+- **Precedence (highest to lowest, standard PostgreSQL order):**
+  1. Explicit CLI `-c` flags (`postgres -c pg_redis.port=...`)
+  2. `ALTER SYSTEM` (`postgresql.auto.conf`)
+  3. `PG_REDIS_*` / `PG_REDIS_*_FILE` environment variables (`/run/postgresql/pg_redis.conf`)
+  4. Built-in extension defaults
+
+```yaml title="docker-compose.yml"
+services:
+  pg-redis:
+    image: ghcr.io/megacoderkim/pg2redis:latest-pg16
+    environment:
+      POSTGRES_PASSWORD: postgres
+      PG_REDIS_PORT: "6379"
+      PG_REDIS_DATABASE: postgres
+      PG_REDIS_CACHE_MAX_BYTES: "67108864"
+      PG_REDIS_EVICTION_MAX_BATCHES: "4"
+      PG_REDIS_REQUIREPASS_FILE: /run/secrets/pg_redis_pass
+    secrets:
+      - pg_redis_pass
+```
+
+!!! tip "Custom `config_file` mounts"
+    If you pass a custom `-c config_file=/path/to/postgresql.conf` that replaces `$PGDATA/postgresql.conf`, add `include_if_exists = '/run/postgresql/pg_redis.conf'` inside your custom config file so `PG_REDIS_*` environment variables continue to apply.
 
 ## Enabling the Background Worker
 
