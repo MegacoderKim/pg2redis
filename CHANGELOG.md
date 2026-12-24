@@ -2,6 +2,31 @@
 
 All notable changes to `pg_redis_core` are documented in this file.
 
+## [0.7.0] - 2026-12-24
+
+### Added
+- **Weighted L1 Cache Byte Budget & Automatic Expiration (`src/cache.rs`, `src/cache/budget.rs`):**
+  - Added `pg_redis.cache_max_bytes` (default `67108864` / 64 MiB; `0` disables L1) enforced alongside `pg_redis.cache_capacity` (`10000`) via a Moka weigher that accounts for key/value bytes, inline Rust structs, and approximate 160-byte per-entry Moka overhead.
+  - Skips oversized values (invalidating stale entries when an existing key is overwritten with an oversized value), copies cached payloads into standalone `Bytes` buffers so cached entries cannot pin larger RESP read frames, and implements custom Moka `Expiry` (`Deadline`) + periodic `run_pending_tasks()` reclamation.
+  - Exposed L1 memory and expiration telemetry in `INFO`: `l1_cache_budget_bytes`, `l1_cache_weighted_bytes`, `l1_cache_oversized_skips`, `ttl_sweeps`, `ttl_sweep_errors`, `ttl_last_sweep_us`, `ttl_expired_strings`, `ttl_expired_collections`, `ttl_string_backlog_ms`, and `ttl_collection_backlog_ms`.
+- **Adaptive Bounded TTL Cleanup (`src/maintenance.rs`, `src/storage.rs`, `src/worker.rs`):**
+  - Added `pg_redis.eviction_max_batches` (default `4`, range `1`–`16`, `SIGHUP`) to run bounded catch-up expiry passes spaced `100 ms` apart whenever `expiry_lag()` detects remaining overdue rows (raising sustained cleanup from `200 keys/s` to `800 keys/s` while yielding cooperatively to RESP traffic).
+- **Opt-In Volatile-TTL Quota for Disposable Strings (`pg_redis.disposable_*`):**
+  - Added strictly opt-in early eviction requiring all three Postmaster GUCs together: `pg_redis.disposable_db` (nonzero DB `1..databases-1`), `pg_redis.disposable_prefix` (non-blank literal case-sensitive prefix), and `pg_redis.disposable_max_keys` (`> 0`).
+  - Trims up to `1,000` excess live expiring strings per regular sweep (shortest remaining TTL first via `FOR UPDATE SKIP LOCKED`), invalidates trimmed L1 entries only after PostgreSQL commit succeeds, preserves `noeviction` as the global default (protecting BullMQ queues, locks, DB 0, non-expiring strings, and collections), and reports `disposable_policy`, `disposable_db`, `disposable_max_keys`, and `disposable_evicted_keys` in `INFO`.
+- **Docker Environment Variable & Secret File Configuration (`docker/pg-redis-entrypoint.sh`, `docker/init-conf.sh`, `docker/Dockerfile`):**
+  - Added a Docker entrypoint bridge translating all 24 `pg_redis.*` GUCs (`PG_REDIS_<UPPER_NAME>` and `<VAR>_FILE`, such as `PG_REDIS_REQUIREPASS_FILE`) into a mode-`0600` `/run/postgresql/pg_redis.conf` included from `$PGDATA/postgresql.conf` while keeping PostgreSQL GUCs as the single source of truth (`CLI -c` > `ALTER SYSTEM` > `PG_REDIS_*` > defaults).
+  - Fails fast on unknown `PG_REDIS_*` typos, conflicting `VAR`/`VAR_FILE` pairs, unreadable/multi-line/NUL secret files, and invalid types; properly escapes PostgreSQL `guc-file.l` string literals; works across persisted `$PGDATA` restarts and `--user postgres`; and scrubs `PG_REDIS_*` from the `postgres` process environment before `exec`.
+- **Tests, Churn Benchmark & Upgrade Script:**
+  - Added `sql/pg_redis_core--0.6.0--0.7.0.sql`.
+  - Added `tests/test_cache_expiry.sh`, `tests/test_docker_env_config.sh` (both wired into `tests/run_all_tests.sh` for PG 15 & PG 16), and `tests/bench_expiry.sh` with measured PG 16 baseline-vs-adaptive churn benchmarks documented in `docs/architecture/performance.md`.
+
+### Fixed
+- **Read-Only `CONFIG` Correctness (`src/commands/server.rs`):** Rejected unsupported `CONFIG` writes (`CONFIG SET`, `CONFIG RESETSTAT`, etc.) with `-ERR only CONFIG GET is supported; configure pg_redis via PostgreSQL` instead of silently returning `+OK`, enforced arity checks, and supported multiple deduplicated glob patterns in `CONFIG GET`.
+- **Transaction-Safe L1 Cache Consistency (`src/storage.rs`, `src/commands/mod.rs`, `src/worker.rs`):** Added `storage::run_worker_transaction` (`PgTryBuilder::catch_others` + `AbortCurrentTransaction()`) so PostgreSQL errors cleanly abort without killing the worker or housekeeping loop and immediately clear L1 so uncommitted writes from aborted `MULTI`/`EXEC` or pipelined batches are never served.
+- **Autovacuum & Autoanalyze Visibility (`src/worker.rs`):** Periodically calls `pgstat_report_stat(false)` in the background worker so PostgreSQL `autovacuum` and `autoanalyze` track `n_tup_ins`/`n_tup_upd`/`n_tup_del`/`n_dead_tup` from RESP traffic and TTL sweeps.
+- **L1 Miss & TTL Accounting (`src/cache.rs`, `src/commands/strings.rs`):** Fixed double-counting of L1 cache misses on the in-memory `GET` fast path, handled `ttl_secs <= 0` safely in `get_from_db`, and subtracted SPI elapsed time from cached TTLs.
+
 ## [0.6.0] - 2026-11-24
 
 ### Added

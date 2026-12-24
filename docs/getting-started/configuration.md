@@ -143,7 +143,7 @@ Create the database and enable the extension inside it (`CREATE DATABASE app_red
 
 ## Upgrading Between Extension Versions
 
-`pg_redis_core` ships incremental SQL upgrade scripts (`sql/pg_redis_core--0.1.0--0.2.0.sql`, `0.2.0--0.3.0.sql`, `0.3.0--0.4.0.sql`, `0.4.0--0.4.1.sql`, `0.4.1--0.5.0.sql`, `0.5.0--0.6.0.sql`). After installing a newer extension package or image, run:
+`pg_redis_core` ships incremental SQL upgrade scripts (`sql/pg_redis_core--0.1.0--0.2.0.sql`, `0.2.0--0.3.0.sql`, `0.3.0--0.4.0.sql`, `0.4.0--0.4.1.sql`, `0.4.1--0.5.0.sql`, `0.5.0--0.6.0.sql`, `0.6.0--0.7.0.sql`). After installing a newer extension package or image, run:
 
 ```sql
 ALTER EXTENSION pg_redis_core UPDATE;

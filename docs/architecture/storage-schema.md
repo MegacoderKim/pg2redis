@@ -141,3 +141,4 @@ Schema evolutions are packaged as standard PostgreSQL extension migration files 
 - `sql/pg_redis_core--0.4.0--0.4.1.sql` — patch release upgrade marker.
 - `sql/pg_redis_core--0.4.1--0.5.0.sql` — optional native TLS (`rediss://`) & mTLS upgrade marker.
 - `sql/pg_redis_core--0.5.0--0.6.0.sql` — adds `db SMALLINT NOT NULL DEFAULT 0` and `(db, ...)` composite primary keys/indexes across all 7 tables for multi-database (`SELECT 0..N-1`) support.
+- `sql/pg_redis_core--0.6.0--0.7.0.sql` — cache management improvements (weighted L1 budget, adaptive TTL cleanup, `pgstat` flushing, opt-in disposable TTL quota) upgrade marker.
