@@ -89,7 +89,7 @@ pg2redis/
 │   ├── Dockerfile.docs                  # MkDocs Material build/preview container
 │   ├── init.sql                         # CREATE EXTENSION IF NOT EXISTS pg_redis_core;
 │   └── postgresql.conf                  # Reference PostgreSQL + pg_redis.* GUC configuration
-├── sql/                                 # Incremental PostgreSQL extension upgrade scripts (0.1.0 -> 0.6.0)
+├── sql/                                 # Incremental PostgreSQL extension upgrade scripts (0.1.0 -> 0.7.0)
 ├── src/
 │   ├── lib.rs                           # extension_sql!, _PG_init, redis_dispatcher, SQL helpers, #[pg_test]
 │   ├── config.rs                        # PostgreSQL GUC definitions (pg_redis.* + constant-time AUTH compare)
