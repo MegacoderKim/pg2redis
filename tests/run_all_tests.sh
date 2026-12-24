@@ -58,6 +58,7 @@ bash ./tests/test_v050_tls.sh 15
 
 for major in 15 16; do
     bash ./tests/test_cache_expiry.sh "$major"
+    bash ./tests/test_docker_env_config.sh "$major"
 done
 
 echo "============================================================"

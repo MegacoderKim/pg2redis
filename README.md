@@ -74,7 +74,9 @@ Runs raw TCP RESP tests, Python (`FastAPI` + `redis-py` + `psycopg`), Go (`go-re
 ./tests/test_solar_nest_isolation.sh 15 16
 ```
 
-## Configuration GUCs
+## Configuration GUCs & Docker Environment Variables
+
+In Docker, every `pg_redis.<name>` GUC can also be configured via `PG_REDIS_<UPPER_NAME>` (or `PG_REDIS_<UPPER_NAME>_FILE` for secret files such as `PG_REDIS_REQUIREPASS_FILE`), which the container entrypoint renders into a mode-`0600` included PostgreSQL config file (`/run/postgresql/pg_redis.conf`) and scrubs from the `postgres` environment. Standard PostgreSQL precedence applies (`-c` flags > `ALTER SYSTEM` > `PG_REDIS_*` > defaults). See [Docker Environment Variables](docs/getting-started/configuration.md#docker-environment-variables) for examples.
 
 | GUC | Default | Description |
 | --- | --- | --- |

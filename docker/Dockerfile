@@ -85,15 +85,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /out/ /
+COPY --chmod=0755 docker/pg-redis-entrypoint.sh /usr/local/bin/pg-redis-entrypoint.sh
+COPY --chmod=0755 docker/init-conf.sh /docker-entrypoint-initdb.d/00-pg-redis-conf.sh
 COPY docker/init.sql /docker-entrypoint-initdb.d/01-init-pg-redis.sql
 
 EXPOSE 5432 6379
 
-CMD [ \
-    "postgres", \
-    "-c", "shared_preload_libraries=pg_redis_core", \
-    "-c", "max_worker_processes=16", \
-    "-c", "pg_redis.bind_address=0.0.0.0", \
-    "-c", "pg_redis.port=6379", \
-    "-c", "pg_redis.database=postgres" \
-]
+ENTRYPOINT ["/usr/local/bin/pg-redis-entrypoint.sh"]
+CMD ["postgres"]
